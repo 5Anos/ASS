@@ -1,0 +1,6 @@
+{
+  "name": "Atelier ReForma",
+  "description": "Plataforma autónoma de transformação de vestuário, reconstrução têxtil, geração paramétrica de moldes e encaixe 2D com conservação material rigorosa.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": []
+}

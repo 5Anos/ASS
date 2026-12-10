@@ -1,0 +1,111 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly non-PII user preferences and AI training consent status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "preferredUnit": { "type": "string", "enum": ["cm", "mm"] },
+        "trainingConsent": { "type": "boolean" },
+        "photoTrainingConsent": { "type": "boolean" },
+        "measurementTrainingConsent": { "type": "boolean" },
+        "retentionDays": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "preferredUnit", "trainingConsent", "photoTrainingConsent", "measurementTrainingConsent", "retentionDays", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document for European Union GDPR privacy compliance.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "gdprAccepted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "gdprAccepted", "updatedAt"]
+    },
+    "BodyProfile": {
+      "title": "BodyProfile",
+      "description": "Anthropometric body measurements stored internally in millimetres.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "sizeMode": { "type": "string", "enum": ["standard", "made_to_measure"] },
+        "standardSize": { "type": "string", "enum": ["XXS", "XS", "S", "M", "L", "XL", "XXL", "3XL", "4XL", "CUSTOM"] },
+        "fitPreference": { "type": "string", "enum": ["negative", "close", "regular", "relaxed", "oversized"] },
+        "measurementsMm": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "sizeMode", "standardSize", "fitPreference", "measurementsMm", "createdAt", "updatedAt"]
+    },
+    "TransformationProject": {
+      "title": "TransformationProject",
+      "description": "Garment transformation project state with material provenance, pattern summary, and feasibility classification.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["draft", "validated", "approved", "manufactured"] },
+        "currentStep": { "type": "number" },
+        "sourceCategory": { "type": "string", "maxLength": 64 },
+        "targetCategory": { "type": "string", "maxLength": 64 },
+        "reconstructionMode": { "type": "string", "enum": ["mode_a_assembled", "mode_b_disassembled"] },
+        "feasibilityStatus": { "type": "string", "enum": ["fully_feasible", "feasible_with_modification", "feasible_with_additional_garment", "not_feasible", "insufficient_information"] },
+        "utilizationPercent": { "type": "number" },
+        "materialCount": { "type": "number" },
+        "patternCount": { "type": "number" },
+        "stateData": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "status", "currentStep", "sourceCategory", "targetCategory", "reconstructionMode", "feasibilityStatus", "utilizationPercent", "materialCount", "patternCount", "stateData", "createdAt", "updatedAt"]
+    },
+    "TransformationOutcome": {
+      "title": "TransformationOutcome",
+      "description": "Physical manufacturing outcome and continuous learning validation record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "maturityLevel": { "type": "string", "enum": ["ai_generated_design", "mathematically_validated", "user_approved", "physically_manufactured", "confirmed_successful_transformation", "failed_transformation"] },
+        "cuttingVerified": { "type": "boolean" },
+        "sewingVerified": { "type": "boolean" },
+        "fitScore": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "consentForTraining": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "maturityLevel", "cuttingVerified", "sewingVerified", "fitScore", "notes", "consentForTraining", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user workspace preferences and GDPR AI training consent settings."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII storage accessible solely by the authenticated account owner."
+    },
+    "/bodyProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/BodyProfile" },
+      "description": "Saved anthropometric body measurement profiles per user."
+    },
+    "/transformationProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/TransformationProject" },
+      "description": "Persistent garment transformation projects owned by the authenticated user."
+    },
+    "/transformationOutcomes/{outcomeId}": {
+      "schema": { "$ref": "#/entities/TransformationOutcome" },
+      "description": "Manufacturing validation records and opt-in continuous learning outcomes linked to an existing project."
+    }
+  }
+}
