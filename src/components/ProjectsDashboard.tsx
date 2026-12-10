@@ -1,7 +1,19 @@
 import React, { useState } from 'react';
-import { ArrowUpRight, Cloud, LogIn, LogOut, Plus, Trash2 } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Building2,
+  Cloud,
+  LogIn,
+  LogOut,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import type { GarmentCategory, TransformationProjectState } from '../types/garment';
 import { GARMENT_CATEGORY_LABELS } from '../types/garment';
+import {
+  MANUFACTURING_STATUS_LABELS_PT,
+  type ManufacturingRequest,
+} from '../types/platform';
 import { DEMO_ASSET_PATHS } from '../engines/visionAndRegistry';
 import type { User } from '../lib/firebase';
 
@@ -10,6 +22,8 @@ const ALL_CATEGORIES = Object.keys(GARMENT_CATEGORY_LABELS) as GarmentCategory[]
 interface Props {
   projects: TransformationProjectState[];
   activeProjectId: string;
+  manufacturingRequests: ManufacturingRequest[];
+  announcementPt: string;
   user: User | null;
   authReady: boolean;
   onSignIn: () => void;
@@ -23,11 +37,15 @@ interface Props {
     primaryColorHex: string;
   }) => void;
   onDeleteProject: (projectId: string) => void;
+  onCustomerAcceptQuote: (requestId: string) => void;
+  onCustomerCancelRequest: (requestId: string) => void;
 }
 
 export function ProjectsDashboard({
   projects,
   activeProjectId,
+  manufacturingRequests,
+  announcementPt,
   user,
   authReady,
   onSignIn,
@@ -35,6 +53,8 @@ export function ProjectsDashboard({
   onOpenProject,
   onCreateProject,
   onDeleteProject,
+  onCustomerAcceptQuote,
+  onCustomerCancelRequest,
 }: Props) {
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [title, setTitle] = useState('');
@@ -61,28 +81,34 @@ export function ProjectsDashboard({
 
   return (
     <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-10">
-      {/* Editorial Two-Column Studio Hero */}
+      {announcementPt.trim() && (
+        <div className="bg-white border border-[#E2E0DA] px-5 py-3 text-xs text-[#374151] flex items-center justify-between gap-4">
+          <span>{announcementPt}</span>
+        </div>
+      )}
+
+      {/* Editorial Two-Column Customer Hero */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         <div className="lg:col-span-7 bg-white border border-[#E2E0DA] p-8 flex flex-col justify-between gap-6">
           <div className="space-y-4">
             <p className="text-xs font-mono-tabular text-[#5B6068]">
-              Engenharia de Reconstrução Têxtil · Moldes Paramétricos 2D · Encaixe Real
+              Transformação de Vestuário · Moldes à Medida · Ateliers Parceiros em Portugal
             </p>
             <h1 className="font-display text-4xl sm:text-5xl font-semibold text-[#17191C] leading-[1.1]">
-              Transforme peças existentes em novos modelos fisicamente exequíveis.
+              Dê uma nova vida às roupas que já tem.
             </h1>
             <p className="text-sm sm:text-base text-[#4A4F57] leading-relaxed max-w-2xl">
-              Deconstrua qualquer peça original em painéis recuperáveis reais, preserve rigorosamente as cores e texturas fornecidas, gere moldes técnicos graduados em milímetros e comprove matematicamente que cada molde cabe nos tecidos disponíveis.
+              Carregue fotografias das suas peças, indique as suas medidas e escolha a nova peça que gostaria de criar. Verificamos o tecido realmente recuperável, geramos os moldes à escala real 1:1 e deixamos-lhe a escolha: fazer em casa ou encomendar a um atelier parceiro.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"
-              onClick={() => onOpenProject(activeProjectId)}
+              onClick={() => onOpenProject(activeProjectId, 1)}
               className="px-5 py-2.5 text-sm font-medium bg-[#1E3A5F] text-white hover:bg-[#162C49] transition-colors whitespace-nowrap"
             >
-              Continuar no Estúdio
+              Continuar Transformação
             </button>
             <button
               type="button"
@@ -90,7 +116,7 @@ export function ProjectsDashboard({
               className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border border-[#D4D1C8] bg-[#FBFAF8] text-[#17191C] hover:border-[#1E3A5F] transition-colors whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
-              Iniciar Nova Transformação
+              Nova Transformação
             </button>
           </div>
         </div>
@@ -98,45 +124,45 @@ export function ProjectsDashboard({
         <div className="lg:col-span-5 border border-[#E2E0DA] bg-[#EAE8E2] overflow-hidden min-h-[260px]">
           <img
             src={DEMO_ASSET_PATHS.atelierHero}
-            alt="Mesa técnica de modelação e alfaiataria do Atelier ReForma com moldes em papel kraft, tesoura e tecidos de lã"
+            alt="Mesa de atelier com tecidos de lã, tesoura de alfaiate e moldes de costura em papel"
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
         </div>
       </section>
 
-      {/* Full-width 4-column Engineering Principles & Workspace Summary Row */}
+      {/* Clean 4-step How It Works + Account Sync Summary */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-[#E2E0DA] p-5">
-          <p className="text-xs text-[#5B6068]">Projetos Ativos</p>
+          <p className="text-xs text-[#5B6068]">Os Meus Projetos</p>
           <p className="text-2xl font-semibold font-mono-tabular text-[#17191C] mt-1">
             {projects.length}
           </p>
-          <p className="text-xs text-[#5B6068] mt-1">Com conservação material verificada</p>
+          <p className="text-xs text-[#5B6068] mt-1">Com tecido e moldes guardados</p>
         </div>
         <div className="bg-white border border-[#E2E0DA] p-5">
-          <p className="text-xs text-[#5B6068]">Categorias Suportadas</p>
+          <p className="text-xs text-[#5B6068]">Moldes 1:1 para Casa</p>
           <p className="text-2xl font-semibold font-mono-tabular text-[#17191C] mt-1">
-            {ALL_CATEGORIES.length} × {ALL_CATEGORIES.length}
+            PDF · SVG
           </p>
-          <p className="text-xs text-[#5B6068] mt-1">Origem e destino independentes</p>
+          <p className="text-xs text-[#5B6068] mt-1">Prontos a imprimir em A4 ou A3</p>
         </div>
         <div className="bg-white border border-[#E2E0DA] p-5">
-          <p className="text-xs text-[#5B6068]">Precisão Geométrica</p>
+          <p className="text-xs text-[#5B6068]">Pedidos em Ateliers</p>
           <p className="text-2xl font-semibold font-mono-tabular text-[#1E3A5F] mt-1">
-            1:1 mm
+            {manufacturingRequests.length}
           </p>
-          <p className="text-xs text-[#5B6068] mt-1">Exportação SVG, DXF e PDF A4/A3</p>
+          <p className="text-xs text-[#5B6068] mt-1">Orçamentos e confeção profissional</p>
         </div>
         <div className="bg-white border border-[#E2E0DA] p-5 flex flex-col justify-between">
           <div>
-            <p className="text-xs text-[#5B6068]">Sincronização Firebase</p>
+            <p className="text-xs text-[#5B6068]">Conta e Nuvem</p>
             <p className="text-sm font-semibold text-[#17191C] mt-1 truncate">
               {!authReady
                 ? 'A verificar sessão...'
                 : user
                 ? user.displayName || user.email || 'Sessão ativa'
-                : 'Sessão local de atelier'}
+                : 'Modo local (sem sessão)'}
             </p>
           </div>
           <div className="mt-2">
@@ -156,19 +182,19 @@ export function ProjectsDashboard({
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1E3A5F] hover:underline"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                Iniciar sessão Google (Cloud)
+                Entrar com Google
               </button>
             )}
           </div>
         </div>
       </section>
 
-      {/* Inline New Project Creation Form */}
+      {/* Inline New Project Form */}
       {showCreateForm && (
         <form onSubmit={handleSubmit} className="bg-white border border-[#1E3A5F] p-6 space-y-4">
           <div className="flex items-center justify-between border-b border-[#E2E0DA] pb-3">
             <h2 className="text-base font-semibold text-[#17191C]">
-              Configurar Nova Transformação
+              Começar Nova Transformação
             </h2>
             <button
               type="button"
@@ -188,13 +214,13 @@ export function ProjectsDashboard({
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Ex.: Sobretudo de Lã → Colete e Saia"
+                placeholder="Ex.: Casaco de Lã → Vestido Curto"
                 className="w-full h-10 px-3 text-sm bg-[#FBFAF8] border border-[#D4D1C8]"
               />
             </div>
             <div>
               <label htmlFor="new-proj-src" className="block text-xs font-medium text-[#374151] mb-1">
-                Peça Original
+                Peça que já tem
               </label>
               <select
                 id="new-proj-src"
@@ -209,7 +235,7 @@ export function ProjectsDashboard({
             </div>
             <div>
               <label htmlFor="new-proj-tgt" className="block text-xs font-medium text-[#374151] mb-1">
-                Nova Peça Alvo
+                Peça que quer criar
               </label>
               <select
                 id="new-proj-tgt"
@@ -224,7 +250,7 @@ export function ProjectsDashboard({
             </div>
             <div>
               <label htmlFor="new-proj-col" className="block text-xs font-medium text-[#374151] mb-1">
-                Cor Real Principal
+                Cor Principal
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -249,27 +275,27 @@ export function ProjectsDashboard({
               type="submit"
               className="px-5 py-2.5 text-sm font-medium bg-[#1E3A5F] text-white hover:bg-[#162C49]"
             >
-              Criar e Abrir no Estúdio
+              Criar Projeto e Carregar Fotos
             </button>
           </div>
         </form>
       )}
 
-      {/* Projects List Table */}
+      {/* Projects Grid */}
       <section className="space-y-4">
         <div className="flex items-end justify-between border-b border-[#E2E0DA] pb-3">
           <div>
             <h2 className="font-display text-2xl font-semibold text-[#17191C]">
-              Projetos de Transformação
+              Os Meus Projetos de Transformação
             </h2>
             <p className="text-xs text-[#5B6068] mt-0.5">
-              Cada projeto preserva fotografias originais, inventário de materiais, moldes versionados e relatório de viabilidade.
+              Retome qualquer projeto para ajustar medidas, descarregar moldes ou pedir orçamento a um atelier.
             </p>
           </div>
           {user && (
             <span className="inline-flex items-center gap-1.5 text-xs text-[#166534]">
               <Cloud className="w-3.5 h-3.5" />
-              Ligado ao Firestore
+              Sincronizado na conta
             </span>
           )}
         </div>
@@ -277,12 +303,12 @@ export function ProjectsDashboard({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {projects.map((proj) => {
             const coverPhoto = proj.photos[0]?.dataUrl;
-            const status = proj.report?.status;
-            const statusText = proj.report?.statusLabelPt || 'Em preparação';
+            const outcome = proj.report?.simpleOutcome;
+            const statusText = proj.report?.simpleOutcomeLabelPt || 'Em preparação';
             const statusColor =
-              status === 'fully_feasible'
+              outcome === 'feasible'
                 ? 'text-[#166534]'
-                : status === 'feasible_with_modification' || status === 'insufficient_information'
+                : outcome === 'feasible_with_modifications' || outcome === 'insufficient_information'
                 ? 'text-[#B45309]'
                 : 'text-[#B91C1C]';
 
@@ -313,15 +339,16 @@ export function ProjectsDashboard({
                       <span aria-hidden="true">→</span>
                       <span className="font-medium text-[#17191C]">{GARMENT_CATEGORY_LABELS[proj.targetCategory]}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono-tabular">Tam. {proj.standardSize}</span>
+                      <span className="font-mono-tabular">
+                        {proj.sizeMode === 'standard' ? `Tam. ${proj.standardSize}` : 'Por Medida'}
+                      </span>
                     </div>
                     <h3 className="text-base font-semibold text-[#17191C] truncate">
                       {proj.title}
                     </h3>
                     <p className={`text-xs font-medium ${statusColor}`}>{statusText}</p>
                     <p className="text-xs font-mono-tabular text-[#5B6068]">
-                      {proj.materials.length} material(is) · {proj.panels.length} painéis · Aproveitamento{' '}
-                      {proj.report?.accounting.utilizationPercent ?? 0}%
+                      {proj.sourceGarments.length} peça(s) · Aproveitamento {proj.report?.accounting.utilizationPercent ?? 0}%
                     </p>
                   </div>
 
@@ -332,15 +359,15 @@ export function ProjectsDashboard({
                         onClick={() => onOpenProject(proj.id)}
                         className="inline-flex items-center gap-1 text-xs font-semibold text-[#1E3A5F] hover:underline whitespace-nowrap"
                       >
-                        Abrir Estúdio
+                        Abrir Projeto
                         <ArrowUpRight className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => onOpenProject(proj.id, 12)}
+                        onClick={() => onOpenProject(proj.id, 6)}
                         className="text-xs text-[#4A4F57] hover:text-[#17191C] underline whitespace-nowrap"
                       >
-                        Ver Encaixe 2D
+                        Moldes / Encomendar
                       </button>
                     </div>
                     {projects.length > 1 && (
@@ -360,6 +387,64 @@ export function ProjectsDashboard({
           })}
         </div>
       </section>
+
+      {/* Customer's Active Partner Atelier Orders */}
+      {manufacturingRequests.length > 0 && (
+        <section className="bg-white border border-[#E2E0DA] p-6 space-y-4">
+          <div className="flex items-center gap-2 border-b border-[#E2E0DA] pb-3">
+            <Building2 className="w-4 h-4 text-[#1E3A5F]" />
+            <h2 className="font-display text-2xl font-semibold text-[#17191C]">
+              Os Meus Pedidos em Ateliers Parceiros
+            </h2>
+          </div>
+
+          <div className="divide-y divide-[#E2E0DA]">
+            {manufacturingRequests.map((req) => (
+              <div key={req.id} className="py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-[#17191C]">
+                    {req.projectTitle} · <span className="text-[#1E3A5F]">{req.atelierName}</span>
+                  </p>
+                  <p className="text-xs text-[#4A4F57]">
+                    Estado: <strong className="text-[#17191C]">{MANUFACTURING_STATUS_LABELS_PT[req.status]}</strong>
+                    {req.quotationPriceEur !== null && (
+                      <span className="font-mono-tabular text-[#166534] ml-2">
+                        · Orçamento: {req.quotationPriceEur.toFixed(2)} € ({req.quotationLeadDays} dias úteis)
+                      </span>
+                    )}
+                  </p>
+                  {(req.quotationNotesPt || req.atelierResponseNotesPt) && (
+                    <p className="text-xs text-[#5B6068]">
+                      Mensagem do atelier: &ldquo;{req.quotationNotesPt || req.atelierResponseNotesPt}&rdquo;
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {req.status === 'quoted' && (
+                    <button
+                      type="button"
+                      onClick={() => onCustomerAcceptQuote(req.id)}
+                      className="px-4 py-2 text-xs font-medium bg-[#166534] text-white hover:bg-[#14532D]"
+                    >
+                      Aceitar Orçamento
+                    </button>
+                  )}
+                  {(req.status === 'pending_review' || req.status === 'quoted') && (
+                    <button
+                      type="button"
+                      onClick={() => onCustomerCancelRequest(req.id)}
+                      className="px-3 py-2 text-xs font-medium border border-[#D4D1C8] text-[#5B6068] hover:text-[#B91C1C]"
+                    >
+                      Cancelar
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

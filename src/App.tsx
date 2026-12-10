@@ -1,10 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import type {
   GarmentCategory,
-  TransformationOutcomeRecord,
   TransformationProjectState,
 } from './types/garment';
 import { GARMENT_CATEGORY_LABELS } from './types/garment';
+import type {
+  CustomerSummaryRecord,
+  ManufacturingRequest,
+  ManufacturingRequestStatus,
+  PartnerAtelier,
+  PlatformSettings,
+} from './types/platform';
 import {
   auth,
   onAuthStateChanged,
@@ -21,29 +27,47 @@ import { runNestingAndFeasibility } from './engines/nesting';
 import { generateSewingInstructions } from './engines/productionExport';
 import { getStandardBodyMeasurementsMm } from './engines/sizingAndGrading';
 import {
+  applyManufacturingTransition,
+  createManufacturingRequest,
+  DEFAULT_PLATFORM_SETTINGS,
+  SEED_PARTNER_ATELIERS,
+} from './engines/manufacturingWorkflow';
+import {
   deleteProjectFromFirestore,
+  isPlatformAdminUser,
+  loadAdminCustomersFromFirestore,
+  loadBodyProfilesFromFirestore,
   loadLocalBodyProfiles,
-  loadLocalConsent,
-  loadLocalOutcomes,
+  loadLocalManufacturingRequests,
+  loadLocalPartnerAteliers,
+  loadLocalPlatformSettings,
   loadLocalProjects,
+  loadPartnerAteliersFromFirestore,
+  loadPlatformSettingsFromFirestore,
+  loadUserManufacturingRequestsFromFirestore,
+  loadUserProjectsFromFirestore,
+  PLATFORM_ADMIN_EMAIL,
   saveBodyProfileToFirestore,
   saveLocalBodyProfiles,
-  saveLocalConsent,
-  saveLocalOutcomes,
+  saveLocalManufacturingRequests,
+  saveLocalPartnerAteliers,
+  saveLocalPlatformSettings,
   saveLocalProjects,
-  saveOutcomeToFirestore,
+  saveManufacturingRequestToFirestore,
+  savePartnerAtelierToFirestore,
+  savePlatformSettingsToFirestore,
   saveProjectToFirestore,
   syncUserProfileToFirestore,
-  type PrivacyConsentSettings,
   type SavedBodyProfile,
 } from './services/projectPersistence';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ProjectsDashboard } from './components/ProjectsDashboard';
-import { StudioWorkflow } from './components/StudioWorkflow';
+import { CustomerTransformationFlow } from './components/CustomerTransformationFlow';
 import { MeasurementsView } from './components/MeasurementsView';
-import { EngineeringAiView } from './components/EngineeringAiView';
+import { AtelierPortalView } from './components/AtelierPortalView';
+import { AdminDashboardView } from './components/AdminDashboardView';
 
-type AppTab = 'projetos' | 'estudio' | 'medidas' | 'engenharia';
+type AppTab = 'inicio' | 'transformar' | 'medidas' | 'atelier' | 'admin';
 
 function recalculateProjectEngineering(
   project: TransformationProjectState,
@@ -51,6 +75,7 @@ function recalculateProjectEngineering(
 ): TransformationProjectState {
   let designOptions = project.designOptions;
   let selectedDesignId = project.selectedDesignId;
+  const currentSelected = designOptions.find((d) => d.id === selectedDesignId);
 
   if (regenerateDesignProposals || designOptions.length === 0) {
     const proposals = generateMaterialAwareProposals({
@@ -63,13 +88,13 @@ function recalculateProjectEngineering(
       sourceGarments: project.sourceGarments,
       photos: project.photos,
       reconstructionMode: project.reconstructionMode,
+      baseSpec: currentSelected,
     });
     designOptions = proposals.map((p) => p.spec);
     if (!designOptions.some((d) => d.id === selectedDesignId)) {
       selectedDesignId = designOptions[0]?.id || '';
     }
   } else {
-    // Keep target category & fit synchronized on the active spec
     designOptions = designOptions.map((d) =>
       d.id === selectedDesignId
         ? { ...d, targetCategory: project.targetCategory, fit: project.fitPreference }
@@ -95,6 +120,7 @@ function recalculateProjectEngineering(
     sourceGarments: project.sourceGarments,
     photos: project.photos,
     reconstructionMode: project.reconstructionMode,
+    design: activeDesign,
   });
 
   const sewingInstructions = generateSewingInstructions({
@@ -120,7 +146,8 @@ function recalculateProjectEngineering(
 function AppShell() {
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('autostart') === '1' ? 'estudio' : 'projetos';
+    if (params.get('autostart') === '1') return 'transformar';
+    return 'inicio';
   });
 
   const [projects, setProjects] = useState<TransformationProjectState[]>(() => {
@@ -131,32 +158,123 @@ function AppShell() {
     return initial[0]?.id || '';
   });
 
-  const [bodyProfiles, setBodyProfiles] = useState<SavedBodyProfile[]>(() => loadLocalBodyProfiles());
-  const [outcomes, setOutcomes] = useState<TransformationOutcomeRecord[]>(() => loadLocalOutcomes());
-  const [consent, setConsent] = useState<PrivacyConsentSettings>(() => loadLocalConsent());
+  const [bodyProfiles, setBodyProfiles] = useState<SavedBodyProfile[]>(() =>
+    loadLocalBodyProfiles()
+  );
+  const [partnerAteliers, setPartnerAteliers] = useState<PartnerAtelier[]>(() => {
+    const local = loadLocalPartnerAteliers();
+    return local && local.length > 0 ? local : SEED_PARTNER_ATELIERS;
+  });
+  const [manufacturingRequests, setManufacturingRequests] = useState<ManufacturingRequest[]>(() =>
+    loadLocalManufacturingRequests()
+  );
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(() =>
+    loadLocalPlatformSettings() || DEFAULT_PLATFORM_SETTINGS
+  );
+  const [adminCustomers, setAdminCustomers] = useState<CustomerSummaryRecord[]>([]);
 
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [savingCloud, setSavingCloud] = useState(false);
   const [saveFeedbackPt, setSaveFeedbackPt] = useState<string | null>(null);
 
+  const isAdmin = isPlatformAdminUser(user);
+
+  // Hydrate public partner ateliers & settings + authenticated user data from Firestore
   useEffect(() => {
     void testFirestoreConnection();
+
+    loadPartnerAteliersFromFirestore()
+      .then((cloudAteliers) => {
+        if (cloudAteliers && cloudAteliers.length > 0) {
+          setPartnerAteliers((prev) => {
+            const byId = new Map<string, PartnerAtelier>();
+            for (const a of prev) byId.set(a.id, a);
+            for (const a of cloudAteliers) byId.set(a.id, a);
+            const merged = Array.from(byId.values());
+            saveLocalPartnerAteliers(merged);
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
+
+    loadPlatformSettingsFromFirestore()
+      .then((cloudSettings) => {
+        if (cloudSettings) {
+          setPlatformSettings(cloudSettings);
+          saveLocalPlatformSettings(cloudSettings);
+        }
+      })
+      .catch(() => {});
+
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+
       if (firebaseUser) {
-        syncUserProfileToFirestore(firebaseUser, loadLocalConsent()).catch(() => {
-          // Non-blocking initial sync
-        });
+        const userIsAdmin = isPlatformAdminUser(firebaseUser);
+        syncUserProfileToFirestore(firebaseUser, 'customer').catch(() => {});
+
+        loadUserProjectsFromFirestore()
+          .then((cloudProjects) => {
+            if (cloudProjects.length > 0) {
+              setProjects((prev) => {
+                const byId = new Map<string, TransformationProjectState>();
+                for (const p of prev) byId.set(p.id, p);
+                for (const p of cloudProjects) byId.set(p.id, p);
+                return Array.from(byId.values());
+              });
+            }
+          })
+          .catch(() => {});
+
+        loadBodyProfilesFromFirestore()
+          .then((cloudProfiles) => {
+            if (cloudProfiles.length > 0) {
+              setBodyProfiles(cloudProfiles);
+              saveLocalBodyProfiles(cloudProfiles);
+            }
+          })
+          .catch(() => {});
+
+        loadUserManufacturingRequestsFromFirestore()
+          .then((cloudReqs) => {
+            if (cloudReqs.length > 0) {
+              setManufacturingRequests((prev) => {
+                const byId = new Map<string, ManufacturingRequest>();
+                for (const r of prev) byId.set(r.id, r);
+                for (const r of cloudReqs) byId.set(r.id, r);
+                const merged = Array.from(byId.values());
+                saveLocalManufacturingRequests(merged);
+                return merged;
+              });
+            }
+          })
+          .catch(() => {});
+
+        if (userIsAdmin) {
+          loadAdminCustomersFromFirestore()
+            .then((custs) => setAdminCustomers(custs))
+            .catch(() => {});
+        }
       }
     });
+
     return unsub;
   }, []);
 
   useEffect(() => {
     saveLocalProjects(projects);
   }, [projects]);
+
+  useEffect(() => {
+    saveLocalPartnerAteliers(partnerAteliers);
+  }, [partnerAteliers]);
+
+  useEffect(() => {
+    saveLocalManufacturingRequests(manufacturingRequests);
+  }, [manufacturingRequests]);
 
   const activeProject =
     projects.find((p) => p.id === activeProjectId) || projects[0];
@@ -185,11 +303,11 @@ function AppShell() {
     }, true);
   };
 
-  const handleGenerateProposals = () => {
+  const handleAnalyzeAndGenerate = () => {
     setProjects((prevList) =>
       prevList.map((proj) =>
         proj.id === activeProject.id
-          ? recalculateProjectEngineering({ ...proj, currentStep: 10 }, true)
+          ? recalculateProjectEngineering({ ...proj, currentStep: 4 }, true)
           : proj
       )
     );
@@ -204,15 +322,6 @@ function AppShell() {
       }),
       true
     );
-  };
-
-  const handleApproveProject = () => {
-    handleUpdateActiveProject((prev) => ({
-      ...prev,
-      status: 'approved',
-      approvedAt: new Date().toISOString(),
-      currentStep: 15,
-    }));
   };
 
   const handleCreateProject = (params: {
@@ -267,11 +376,11 @@ function AppShell() {
       printRepeatMm: 0,
       isLining: false,
       allowVisibleReuse: true,
-      confidence: 0.85,
+      confidence: 0.8,
     };
-    const panels = reconstructPanelsFromSourceGarments([sg], [mat], 'mode_b_disassembled');
+    const panels = reconstructPanelsFromSourceGarments([sg], [mat], 'mode_a_assembled');
     const bodyM = getStandardBodyMeasurementsMm('M');
-    const promptPt = `${GARMENT_CATEGORY_LABELS[params.targetCategory]} reto com acabamento limpo aproveitando apenas o tecido original.`;
+    const promptPt = `${GARMENT_CATEGORY_LABELS[params.targetCategory]} com acabamento limpo aproveitando apenas o tecido fornecido.`;
 
     const baseProject: TransformationProjectState = {
       id,
@@ -280,7 +389,7 @@ function AppShell() {
       currentStep: 1,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
-      reconstructionMode: 'mode_b_disassembled',
+      reconstructionMode: 'mode_a_assembled',
       sourceGarments: [sg],
       photos: [],
       materials: [mat],
@@ -312,7 +421,7 @@ function AppShell() {
     const evaluated = recalculateProjectEngineering(baseProject, true);
     setProjects((prev) => [evaluated, ...prev]);
     setActiveProjectId(evaluated.id);
-    setActiveTab('estudio');
+    setActiveTab('transformar');
   };
 
   const handleDeleteProject = async (projectId: string) => {
@@ -327,7 +436,7 @@ function AppShell() {
       try {
         await deleteProjectFromFirestore(projectId);
       } catch {
-        // Already logged via handleFirestoreError
+        // Non-blocking
       }
     }
   };
@@ -339,12 +448,12 @@ function AppShell() {
     try {
       if (user) {
         await saveProjectToFirestore(activeProject);
-        setSaveFeedbackPt('Projeto guardado localmente e sincronizado no Cloud Firestore.');
+        setSaveFeedbackPt('Projeto guardado na conta.');
       } else {
-        setSaveFeedbackPt('Projeto guardado na sessão local. Inicie sessão Google em Projetos para sincronizar na nuvem.');
+        setSaveFeedbackPt('Guardado neste dispositivo. Entre com Google para sincronizar.');
       }
     } catch {
-      setSaveFeedbackPt('Guardado localmente. Erro de permissão ao sincronizar na nuvem.');
+      setSaveFeedbackPt('Guardado localmente (falha ao sincronizar na nuvem).');
     } finally {
       setSavingCloud(false);
     }
@@ -363,16 +472,29 @@ function AppShell() {
   };
 
   const handleSaveBodyProfile = async (profile: SavedBodyProfile) => {
-    const next = [profile, ...bodyProfiles];
+    const next = [profile, ...bodyProfiles.filter((p) => p.id !== profile.id)];
     setBodyProfiles(next);
     saveLocalBodyProfiles(next);
     if (user) {
       try {
         await saveBodyProfileToFirestore(profile);
       } catch {
-        // Logged via handleFirestoreError
+        // Non-blocking
       }
     }
+  };
+
+  const handleSaveCurrentProfileQuick = (name: string) => {
+    const profile: SavedBodyProfile = {
+      id: `prof-${Date.now()}`,
+      name,
+      sizeMode: activeProject.sizeMode,
+      standardSize: activeProject.standardSize,
+      fitPreference: activeProject.fitPreference,
+      measurementsMm: { ...activeProject.bodyMeasurementsMm },
+      updatedAt: new Date().toISOString(),
+    };
+    void handleSaveBodyProfile(profile);
   };
 
   const handleDeleteBodyProfile = (id: string) => {
@@ -394,88 +516,174 @@ function AppShell() {
     );
   };
 
-  const handleRecordOutcome = async (
-    raw: Omit<TransformationOutcomeRecord, 'id' | 'recordedAt' | 'eligibleForTrustedDataset'>
+  // Partner Atelier & Manufacturing Request handlers
+  const handleSubmitManufacturingRequest = async (params: {
+    atelier: PartnerAtelier;
+    customerName: string;
+    customerEmail: string;
+    customerNotes: string;
+  }) => {
+    const notesWithContact = params.customerEmail
+      ? `${params.customerNotes ? `${params.customerNotes} · ` : ''}Contacto: ${params.customerEmail}`
+      : params.customerNotes;
+
+    const request = createManufacturingRequest({
+      project: activeProject,
+      atelier: params.atelier,
+      customerId: user?.uid || 'local-customer',
+      customerName: params.customerName,
+      customerNotesPt: notesWithContact,
+    });
+    setManufacturingRequests((prev) => [request, ...prev]);
+    if (user) {
+      try {
+        await saveManufacturingRequestToFirestore(request, true);
+      } catch {
+        // Local state already persisted
+      }
+    }
+  };
+
+  const transitionRequestAndSync = (
+    requestId: string,
+    nextStatus: ManufacturingRequestStatus,
+    actorRole: 'customer' | 'atelier' | 'admin',
+    actorName: string,
+    notePt: string,
+    quotation?: { priceEur: number; leadDays: number; notesPt: string }
   ) => {
-    const eligible =
-      raw.maturityLevel === 'confirmed_successful_transformation' &&
-      raw.cuttingVerified &&
-      raw.sewingVerified &&
-      raw.consentForTraining;
+    setManufacturingRequests((prev) =>
+      prev.map((req) => {
+        if (req.id !== requestId) return req;
+        const { updated } = applyManufacturingTransition({
+          request: req,
+          nextStatus,
+          actorRole,
+          actorName,
+          notePt,
+          quotationPriceEur: quotation?.priceEur,
+          quotationLeadDays: quotation?.leadDays,
+          quotationNotesPt: quotation?.notesPt,
+        });
+        if (!updated) return req;
+        if (user) {
+          saveManufacturingRequestToFirestore(updated, false).catch(() => {});
+        }
+        return updated;
+      })
+    );
+  };
 
-    const record: TransformationOutcomeRecord = {
-      ...raw,
-      id: `out-${Date.now()}`,
-      recordedAt: new Date().toISOString(),
-      eligibleForTrustedDataset: eligible,
-    };
+  const handleCustomerAcceptQuote = (requestId: string) => {
+    transitionRequestAndSync(
+      requestId,
+      'accepted',
+      'customer',
+      user?.displayName || 'Cliente',
+      'Orçamento aceite pelo cliente. Encomenda confirmada.'
+    );
+  };
 
-    const next = [record, ...outcomes];
-    setOutcomes(next);
-    saveLocalOutcomes(next);
+  const handleCustomerCancelRequest = (requestId: string) => {
+    transitionRequestAndSync(
+      requestId,
+      'cancelled',
+      'customer',
+      user?.displayName || 'Cliente',
+      'Pedido cancelado pelo cliente.'
+    );
+  };
 
-    if (raw.maturityLevel === 'confirmed_successful_transformation' || raw.maturityLevel === 'physically_manufactured') {
-      handleUpdateActiveProject((prev) => ({ ...prev, status: 'manufactured' }));
-    }
+  const handleAtelierSendQuotation = (
+    requestId: string,
+    quotationPriceEur: number,
+    quotationLeadDays: number,
+    notes: string
+  ) => {
+    transitionRequestAndSync(
+      requestId,
+      'quoted',
+      'atelier',
+      'Atelier Parceiro',
+      notes || 'Orçamento enviado após análise técnica do pedido.',
+      { priceEur: quotationPriceEur, leadDays: quotationLeadDays, notesPt: notes }
+    );
+  };
 
+  const handleUpdateRequestStatus = (
+    requestId: string,
+    nextStatus: ManufacturingRequestStatus,
+    notes?: string
+  ) => {
+    const actorRole = isAdmin ? 'admin' : 'atelier';
+    const actorName = isAdmin ? 'Administração' : 'Atelier Parceiro';
+    transitionRequestAndSync(
+      requestId,
+      nextStatus,
+      actorRole,
+      actorName,
+      notes || ''
+    );
+  };
+
+  const handleSaveAtelierProfile = async (
+    atelier: PartnerAtelier,
+    isAdminAction = false
+  ) => {
+    setPartnerAteliers((prev) => {
+      const exists = prev.some((a) => a.id === atelier.id);
+      return exists
+        ? prev.map((a) => (a.id === atelier.id ? atelier : a))
+        : [atelier, ...prev];
+    });
     if (user) {
       try {
-        await saveProjectToFirestore(activeProject);
-        await saveOutcomeToFirestore(record);
+        await savePartnerAtelierToFirestore(atelier, isAdminAction);
       } catch {
-        // Logged via handleFirestoreError
+        // Local persistence already updated
       }
     }
   };
 
-  const handleUpdateConsent = async (nextConsent: PrivacyConsentSettings) => {
-    setConsent(nextConsent);
-    saveLocalConsent(nextConsent);
-    if (user) {
+  const handleSaveSettings = async (settings: PlatformSettings) => {
+    setPlatformSettings(settings);
+    saveLocalPlatformSettings(settings);
+    if (user && isAdmin) {
       try {
-        await syncUserProfileToFirestore(user, nextConsent);
+        await savePlatformSettingsToFirestore(settings);
       } catch {
-        // Logged via handleFirestoreError
+        // Saved locally
       }
     }
-  };
-
-  const handlePurgeTrainingData = () => {
-    const revoked: PrivacyConsentSettings = {
-      trainingConsent: false,
-      photoTrainingConsent: false,
-      measurementTrainingConsent: false,
-      retentionDays: 90,
-      gdprAccepted: true,
-    };
-    setConsent(revoked);
-    saveLocalConsent(revoked);
-    setOutcomes([]);
-    saveLocalOutcomes([]);
   };
 
   const navItems: { id: AppTab; label: string }[] = [
-    { id: 'projetos', label: 'Projetos' },
-    { id: 'estudio', label: 'Estúdio' },
+    { id: 'inicio', label: 'Início' },
+    { id: 'transformar', label: 'Transformar' },
     { id: 'medidas', label: 'Medidas' },
-    { id: 'engenharia', label: 'Engenharia e IA' },
+    { id: 'atelier', label: 'Área Atelier' },
+    { id: 'admin', label: 'Administração' },
   ];
 
+  const activeProjectRequests = manufacturingRequests.filter(
+    (r) => r.projectId === activeProject?.id
+  );
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F5F2] text-[#17191C]">
+    <div className="min-h-screen flex flex-col bg-[#F8F7F4] text-[#17191C]">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E2E0DA]">
         <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text wordmark */}
+          {/* Zone 1: Brand wordmark */}
           <button
             type="button"
-            onClick={() => setActiveTab('projetos')}
+            onClick={() => setActiveTab('inicio')}
             className="font-display text-2xl font-semibold tracking-tight text-[#17191C] whitespace-nowrap shrink-0"
           >
             Atelier ReForma
           </button>
 
-          {/* Zone 2: 4 clean single-line text navigation links */}
+          {/* Zone 2: 5 clean single-line navigation links */}
           <nav aria-label="Navegação principal" className="hidden md:flex items-center gap-7">
             {navItems.map((item) => {
               const active = activeTab === item.id;
@@ -496,19 +704,19 @@ function AppShell() {
             })}
           </nav>
 
-          {/* Zone 3: 1 primary action */}
+          {/* Zone 3: 1 primary CTA */}
           <div className="shrink-0">
             <button
               type="button"
-              onClick={() => setActiveTab('estudio')}
+              onClick={() => setActiveTab('transformar')}
               className="px-4 py-2 text-xs font-medium bg-[#1E3A5F] text-white hover:bg-[#162C49] transition-colors whitespace-nowrap shrink-0"
             >
-              Abrir Estúdio
+              Transformar Peça
             </button>
           </div>
         </div>
 
-        {/* Compact Mobile Navigation Row (only < md) */}
+        {/* Compact Mobile Navigation Row */}
         <nav
           aria-label="Navegação móvel"
           className="md:hidden border-t border-[#E2E0DA] px-4 flex items-center justify-between overflow-x-auto gap-4 bg-white"
@@ -532,10 +740,12 @@ function AppShell() {
       </header>
 
       <main className="flex-1">
-        {activeTab === 'projetos' && (
+        {activeTab === 'inicio' && (
           <ProjectsDashboard
             projects={projects}
             activeProjectId={activeProject.id}
+            manufacturingRequests={manufacturingRequests}
+            announcementPt={platformSettings.announcementBannerPt}
             user={user}
             authReady={authReady}
             onSignIn={handleSignIn}
@@ -547,31 +757,38 @@ function AppShell() {
                   prev.map((p) => (p.id === id ? { ...p, currentStep: jumpStep } : p))
                 );
               }
-              setActiveTab('estudio');
+              setActiveTab('transformar');
             }}
             onCreateProject={handleCreateProject}
             onDeleteProject={handleDeleteProject}
+            onCustomerAcceptQuote={handleCustomerAcceptQuote}
+            onCustomerCancelRequest={handleCustomerCancelRequest}
           />
         )}
 
-        {activeTab === 'estudio' && activeProject && (
-          <StudioWorkflow
+        {activeTab === 'transformar' && activeProject && (
+          <CustomerTransformationFlow
             project={activeProject}
+            bodyProfiles={bodyProfiles}
+            partnerAteliers={partnerAteliers}
+            projectRequests={activeProjectRequests}
+            customerNameDefault={user?.displayName || ''}
+            customerEmailDefault={user?.email || ''}
+            savingCloud={savingCloud}
+            saveFeedbackPt={saveFeedbackPt}
             onSetStep={(s) =>
               handleUpdateActiveProject((prev) => ({ ...prev, currentStep: s }))
             }
             onUpdateProject={handleUpdateActiveProject}
             onReconstructPanels={handleReconstructPanels}
-            onGenerateProposals={handleGenerateProposals}
+            onAnalyzeAndGenerate={handleAnalyzeAndGenerate}
             onSelectProposal={handleSelectProposal}
-            onApproveProject={handleApproveProject}
-            onSaveCloud={handleSaveCloud}
-            savingCloud={savingCloud}
-            saveFeedbackPt={saveFeedbackPt}
-            onRecordOutcome={handleRecordOutcome}
-            trainingConsentGlobal={consent.trainingConsent}
-            bodyProfiles={bodyProfiles}
             onApplyBodyProfile={handleApplyBodyProfile}
+            onSaveCurrentProfile={handleSaveCurrentProfileQuick}
+            onSaveCloud={handleSaveCloud}
+            onSubmitManufacturingRequest={handleSubmitManufacturingRequest}
+            onCustomerAcceptQuote={handleCustomerAcceptQuote}
+            onCustomerCancelRequest={handleCustomerCancelRequest}
           />
         )}
 
@@ -584,20 +801,40 @@ function AppShell() {
           />
         )}
 
-        {activeTab === 'engenharia' && (
-          <EngineeringAiView
-            outcomes={outcomes}
-            consent={consent}
-            onUpdateConsent={handleUpdateConsent}
-            onPurgeAllLocalTrainingData={handlePurgeTrainingData}
+        {activeTab === 'atelier' && (
+          <AtelierPortalView
+            partnerAteliers={partnerAteliers}
+            manufacturingRequests={manufacturingRequests}
+            allowAtelierRegistrations={platformSettings.allowNewAtelierRegistrations}
+            currentUserUid={user?.uid || null}
+            currentUserEmail={user?.email || null}
+            onSaveAtelierProfile={(a) => handleSaveAtelierProfile(a, false)}
+            onSendQuotation={handleAtelierSendQuotation}
+            onUpdateRequestStatus={handleUpdateRequestStatus}
+          />
+        )}
+
+        {activeTab === 'admin' && (
+          <AdminDashboardView
+            isAdmin={isAdmin}
+            adminEmail={PLATFORM_ADMIN_EMAIL}
+            onSignIn={handleSignIn}
+            customers={adminCustomers}
+            partnerAteliers={partnerAteliers}
+            projects={projects}
+            manufacturingRequests={manufacturingRequests}
+            platformSettings={platformSettings}
+            onUpdateAtelier={handleSaveAtelierProfile}
+            onUpdateRequestStatus={handleUpdateRequestStatus}
+            onSaveSettings={handleSaveSettings}
           />
         )}
       </main>
 
       <footer className="border-t border-[#E2E0DA] bg-white mt-12">
         <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#5B6068]">
-          <span>Atelier ReForma · Plataforma de Transformação de Vestuário e Reconstrução Têxtil</span>
-          <span>Conservação material rigorosa · Execução determinística independente de APIs externas</span>
+          <span>Atelier ReForma · Transformação de Vestuário, Moldes à Medida e Ateliers Parceiros</span>
+          <span>Apoio ao cliente: {platformSettings.supportEmail}</span>
         </div>
       </footer>
     </div>

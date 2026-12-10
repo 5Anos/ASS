@@ -59,13 +59,13 @@ export function MeasurementsView({
     <div className="max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-10">
       <div className="border-b border-[#E2E0DA] pb-4">
         <p className="text-xs font-mono-tabular text-[#5B6068]">
-          Sistema Antropométrico · Referência ISO 8559-1 / 8559-2 / 8559-3
+          Os Meus Perfis de Medidas · Tabela Europeia XXS–4XL
         </p>
         <h1 className="font-display text-3xl font-semibold text-[#17191C] mt-1">
-          Medidas Corporais e Tabelas Versionadas
+          Medidas Corporais Guardadas
         </h1>
         <p className="text-sm text-[#4A4F57] mt-1 max-w-3xl">
-          Crie perfis antropométricos reutilizáveis para confeção Por Medida (armazenados em milímetros internamente) e consulte a tabela europeia versionada.
+          Guarde os seus perfis de medidas para reutilizar facilmente em novas transformações ou consulte a tabela de tamanhos europeus de referência.
         </p>
       </div>
 

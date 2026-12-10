@@ -31,9 +31,16 @@ import {
 import { clipSegmentToRect, rectToPolygon } from './geometry';
 import {
   buildCuttingLayoutSvgString,
+  buildPatternSvgString,
   buildProjectDossierJsonString,
+  escapeXml,
   generateSewingInstructions,
 } from './productionExport';
+import {
+  applyManufacturingTransition,
+  createManufacturingRequest,
+  SEED_PARTNER_ATELIERS,
+} from './manufacturingWorkflow';
 
 const blueMaterial: TextileMaterial = {
   id: 'MAT-BLUE',
@@ -675,4 +682,271 @@ test('TEST 23 — Cohen-Sutherland PDF Tile Clipping, Skirt Sewing Accuracy, Sea
   assert.equal(parsedDossier.schemaVersion, 'atelier-reforma-dossier/1.0');
   assert.equal(parsedDossier.project.id, project1.id);
 });
+
+test('TEST 24 — Overlapping Defect Union Area & Real Nesting Exclusion Verification', () => {
+  const panelWithOverlap: RecoveredPanel = {
+    id: 'pan-def-1',
+    sourceGarmentId: 'sg-1',
+    materialId: blueMaterial.id,
+    name: 'Painel com Danos Sobrepostos',
+    componentType: 'costas',
+    grossWidthMm: 450,
+    grossHeightMm: 500,
+    disassemblyLossPerEdgeMm: 0,
+    usableWidthMm: 450,
+    usableHeightMm: 500,
+    polygonMm: rectToPolygon(450, 500),
+    defects: [
+      { id: 'd1', label: 'Mancha 1', x: 50, y: 50, width: 200, height: 200, severity: 'mancha' },
+      { id: 'd2', label: 'Mancha 2', x: 150, y: 50, width: 200, height: 200, severity: 'furo' },
+    ],
+    grainAngleDeg: 0,
+    provenance: 'measured_panel',
+    manuallyAdjusted: false,
+  };
+
+  // Union of [50..250]x[50..250] and [150..350]x[50..250] is 300x200 = 60,000 mm2 (NOT 80,000 mm2)
+  const metrics = computePanelRecoveryMetrics(panelWithOverlap);
+  assert.equal(metrics.defectAreaMm2, 60000);
+
+  // Huge defect across center must genuinely block placing a 320x320 piece inside runNestingAndFeasibility
+  const hugeDefectPanel: RecoveredPanel = {
+    ...panelWithOverlap,
+    id: 'pan-blocked',
+    defects: [{ id: 'd-big', label: 'Rasgo central', x: 100, y: 100, width: 250, height: 250, severity: 'furo' }],
+  };
+  const bodyS = getStandardBodyMeasurementsMm('S');
+  const [proj1] = buildInitialDemoProjects();
+  const skirtPatterns = generateParametricPatterns({
+    design: proj1.designOptions[0],
+    bodyMeasurementsMm: bodyS,
+    materials: [blueMaterial],
+  });
+  const report = runNestingAndFeasibility({
+    patterns: skirtPatterns,
+    panels: [hugeDefectPanel],
+    materials: [blueMaterial],
+    sourceGarments: [standardJacket],
+    photos: completePhotos,
+    reconstructionMode: 'mode_b_disassembled',
+    design: proj1.designOptions[0],
+  });
+  assert.ok(report.unplacedInstances.length > 0, 'Central defect must genuinely block pattern placement in nesting');
+});
+
+test('TEST 25 — m² Area Accounting (Never 100× Inflated) & Stretch Direction Enforcement', () => {
+  const [proj1] = buildInitialDemoProjects();
+  const report = proj1.report!;
+  // A single blazer recovers roughly 1.2 - 3.5 m² total, never 100+ m²
+  const recoverableM2 = report.accounting.recoverableAreaMm2 / 1_000_000;
+  assert.ok(recoverableM2 > 0.4 && recoverableM2 < 6, `Unexpected blazer area: ${recoverableM2} m²`);
+  assert.ok(!report.summaryPt.includes('100.0 m²'), 'Summary m² text must never be 100× inflated');
+
+  // Vertical-only stretch knit must not satisfy horizontal stretch requirement or mis-orient
+  const verticalStretchMat: TextileMaterial = {
+    ...blueMaterial,
+    id: 'MAT-VKNIT',
+    construction: 'malha',
+    stretchPercent: 25,
+    stretchDirection: 'vertical',
+  };
+  const widePanel: RecoveredPanel = {
+    id: 'pan-vknit',
+    sourceGarmentId: 'sg-1',
+    materialId: verticalStretchMat.id,
+    name: 'Painel Malha Vertical',
+    componentType: 'costas',
+    grossWidthMm: 700,
+    grossHeightMm: 350,
+    disassemblyLossPerEdgeMm: 0,
+    usableWidthMm: 700,
+    usableHeightMm: 350,
+    polygonMm: rectToPolygon(700, 350),
+    defects: [],
+    grainAngleDeg: 0,
+    provenance: 'measured_panel',
+    manuallyAdjusted: false,
+  };
+  const bodyM = getStandardBodyMeasurementsMm('M');
+  const knitSpec = {
+    ...proj1.designOptions[0],
+    targetCategory: 'saia' as const,
+    length: 'midi' as const,
+    materialAllocation: { primaryMaterialId: verticalStretchMat.id },
+  };
+  const patterns = generateParametricPatterns({
+    design: knitSpec,
+    bodyMeasurementsMm: bodyM,
+    materials: [verticalStretchMat],
+  });
+  const knitReport = runNestingAndFeasibility({
+    patterns,
+    panels: [widePanel],
+    materials: [verticalStretchMat],
+    sourceGarments: [standardJacket],
+    photos: completePhotos,
+    reconstructionMode: 'mode_b_disassembled',
+    design: knitSpec,
+  });
+  assert.ok(
+    knitReport.unplacedInstances.length > 0,
+    'Tall midi skirt piece must not silently rotate 90° on vertical-stretch knit panel'
+  );
+});
+
+test('TEST 26 — Jumpsuit (Macacão) Bodice + Trousers Drafting, Seam Checks & Seam Allowance Offset Integrity', () => {
+  const bodyM = getStandardBodyMeasurementsMm('M');
+  const jumpsuitSpec = {
+    id: 'des-macacao',
+    title: 'Macacão Estruturado',
+    naturalLanguagePromptPt: 'Macacão comprido com gola de camisa e bolsos',
+    targetCategory: 'macacao' as const,
+    silhouette: 'reta' as const,
+    length: 'comprido' as const,
+    fit: 'regular' as const,
+    neckline: 'gola_camisa' as const,
+    sleeveType: 'sem_mangas' as const,
+    waistline: 'natural' as const,
+    hemline: 'direito' as const,
+    hasPockets: true,
+    hasDarts: true,
+    hasPleats: false,
+    closure: 'botoes_frente' as const,
+    allowLiningAsVisibleAccent: false,
+    allowPiecing: false,
+    materialAllocation: { primaryMaterialId: blueMaterial.id },
+    designRationalePt: 'Macacão completo.',
+    modificationSuggestionsPt: [],
+  };
+  const pieces = generateParametricPatterns({
+    design: jumpsuitSpec,
+    bodyMeasurementsMm: bodyM,
+    materials: [blueMaterial],
+  });
+  assert.ok(pieces.some((p) => p.id.includes('front') && p.subGarment === 'parte_superior'), 'Macacão must draft upper bodice');
+  assert.ok(pieces.some((p) => p.id.includes('leg') || p.subGarment === 'parte_inferior'), 'Macacão must draft lower trouser legs');
+  assert.ok(pieces.some((p) => p.id === 'piece-collar'), 'Shirt collar must be drafted');
+
+  const seamChecks = validatePatternSeams(pieces);
+  assert.ok(
+    seamChecks.some((c) => c.id.includes('collar') || c.label.toLowerCase().includes('gola')),
+    'Seam validation must check collar against neckline'
+  );
+
+  // Seam allowance override must keep notch offset relative to sewing edge consistent (no double shift)
+  const baseFront = pieces.find((p) => p.id === 'piece-front')!;
+  const overridden = generateParametricPatterns({
+    design: jumpsuitSpec,
+    bodyMeasurementsMm: bodyM,
+    materials: [blueMaterial],
+    seamAllowanceOverrides: { 'piece-front': baseFront.seamAllowanceMm + 8 },
+  });
+  const modFront = overridden.find((p) => p.id === 'piece-front')!;
+  if (baseFront.notches.length > 0 && modFront.notches.length > 0) {
+    const baseDx = baseFront.notches[0].position.x - baseFront.sewingPolygonMm[0].x;
+    const modDx = modFront.notches[0].position.x - modFront.sewingPolygonMm[0].x;
+    assert.ok(Math.abs(baseDx - modDx) < 1.5, 'Notch must stay anchored to sewing polygon without double-shifting');
+  }
+});
+
+test('TEST 27 — Portuguese Negation Parsing & SVG XML Escaping Safety', () => {
+  const parsed = parsePortugueseDesignPrompt(
+    'Vestido midi sem mangas, não quero bolsos e sem pinças',
+    'vestido'
+  );
+  assert.equal(parsed.sleeveType, 'sem_mangas');
+  assert.equal(parsed.hasPockets, false);
+  assert.equal(parsed.hasDarts, false);
+
+  assert.equal(escapeXml('<script>"A&B"</script>'), '&lt;script&gt;&quot;A&amp;B&quot;&lt;/script&gt;');
+  const [proj1] = buildInitialDemoProjects();
+  const svg = buildPatternSvgString('Saia <Teste> & "1"', proj1.patterns, proj1.materials);
+  assert.ok(!svg.includes('<Teste>'), 'SVG output must escape raw angle brackets');
+  assert.ok(svg.includes('&lt;Teste&gt;'));
+});
+
+test('TEST 28 — Partner Atelier Manufacturing Workflow State Machine (Never Auto-Confirms)', () => {
+  const [proj1] = buildInitialDemoProjects();
+  const atelier = SEED_PARTNER_ATELIERS[0];
+
+  const req = createManufacturingRequest({
+    project: proj1,
+    atelier,
+    customerId: 'cust-1',
+    customerName: 'Ana Martins',
+    customerNotesPt: 'Entrega presencial em Lisboa.',
+  });
+
+  // Never auto-confirmed on creation
+  assert.equal(req.status, 'pending_review');
+  assert.equal(req.quotationPriceEur, null);
+  assert.equal(req.quotationLeadDays, null);
+  assert.ok(req.technicalPack.patternPieces.length > 0);
+  assert.ok(req.technicalPack.sewingInstructions.length > 0);
+
+  // Customer CANNOT self-accept before atelier quotes
+  const prematureAccept = applyManufacturingTransition({
+    request: req,
+    nextStatus: 'accepted',
+    actorRole: 'customer',
+    actorName: 'Ana Martins',
+    notePt: 'Tentativa prematura',
+  });
+  assert.equal(prematureAccept.updated, null);
+
+  // Atelier sends quotation
+  const quoted = applyManufacturingTransition({
+    request: req,
+    nextStatus: 'quoted',
+    actorRole: 'atelier',
+    actorName: atelier.name,
+    notePt: 'Inclui prova intermédia.',
+    quotationPriceEur: 95,
+    quotationLeadDays: 10,
+    quotationNotesPt: 'Inclui prova intermédia.',
+  });
+  assert.ok(quoted.updated);
+  assert.equal(quoted.updated.status, 'quoted');
+  assert.equal(quoted.updated.quotationPriceEur, 95);
+
+  // Customer accepts quotation
+  const accepted = applyManufacturingTransition({
+    request: quoted.updated,
+    nextStatus: 'accepted',
+    actorRole: 'customer',
+    actorName: 'Ana Martins',
+    notePt: 'Aceite!',
+  });
+  assert.ok(accepted.updated);
+  assert.equal(accepted.updated.status, 'accepted');
+
+  // Atelier progresses production -> ready -> completed
+  const inProd = applyManufacturingTransition({
+    request: accepted.updated,
+    nextStatus: 'in_production',
+    actorRole: 'atelier',
+    actorName: atelier.name,
+    notePt: 'Em confeção',
+  });
+  assert.equal(inProd.updated?.status, 'in_production');
+
+  const ready = applyManufacturingTransition({
+    request: inProd.updated!,
+    nextStatus: 'ready_for_delivery',
+    actorRole: 'atelier',
+    actorName: atelier.name,
+    notePt: 'Pronto',
+  });
+  assert.equal(ready.updated?.status, 'ready_for_delivery');
+
+  const done = applyManufacturingTransition({
+    request: ready.updated!,
+    nextStatus: 'completed',
+    actorRole: 'atelier',
+    actorName: atelier.name,
+    notePt: 'Entregue',
+  });
+  assert.equal(done.updated?.status, 'completed');
+});
+
 
